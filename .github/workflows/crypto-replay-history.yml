@@ -3,6 +3,7 @@ on:
   push:
     branches: [crypto-trader-strategy-research]
     paths:
+      - 'crypto_trader/src/crypto_trader/replay_portfolio.py'
       - 'crypto_trader/src/crypto_trader/replay_history.py'
       - 'crypto_trader/tests/test_replay_history.py'
       - 'crypto_trader/src/crypto_trader/replay_signals.py'
@@ -46,3 +47,10 @@ jobs:
             replay-data/*.json
           if-no-files-found: error
           retention-days: 30
+      - run: python -m crypto_trader.replay_portfolio --phase development --data replay-data --output replay-development-results.json
+      - run: python -m crypto_trader.replay_portfolio --phase selection --data replay-selection-data --output replay-selection-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crypto-replay-portfolio-results
+          path: replay-*-results.json
+          if-no-files-found: error
