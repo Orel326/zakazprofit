@@ -2,17 +2,43 @@
 import argparse
 import json
 from pathlib import Path
-from statistics import median
+from statistics import median, stdev
+from math import sqrt, log
 from datetime import datetime, timezone
 from .replay_execution import Ledger, DAY
 from .replay_signals import signals, relative_targets
 
 TRIALS = [('cash', 0), ('hold', 10)] + [(s,k) for s in ('regime','shock','volume_breakout') for k in (2,5,10)] + [('relative_strength',k) for k in (3,5)]
+TRIALS += [('regime_risk', 5)]  # One additional exploratory hypothesis; not independent validation.
 START = 1635724800000
 DEV_END = 1698796800000
 SELECTION_END = 1761955200000
 
+def risk_scale(data, target, prev, slots):
+    """60 synchronized daily returns; covariance via equal-sleeve return series.
+
+    Fixed 15% annualized volatility budget, no leverage. Missing history blocks entry.
+    """
+    if not target:
+        return 0.
+    series = []
+    for i in range(60, 0, -1):
+        t = prev - (i-1)*DAY
+        total = 0.
+        for s in sorted(target):
+            a, b = data[s].get(t-DAY), data[s].get(t)
+            if a is None or b is None or min(a[4], b[4]) <= 0:
+                return 0.
+            total += log(b[4]/a[4])/slots
+        series.append(total)
+    vol = stdev(series)*sqrt(365)
+    return min(1., .15/vol) if vol > 0 else 0.
+
+
 def replay(data, start, end, strategy, slots, fee=.001, slip=.001):
+    risk_control = strategy == 'regime_risk'
+    if risk_control:
+        strategy = 'regime'
     ledger = Ledger(10000., fee, slip)
     names = list(data)
     ages = {}
@@ -42,6 +68,18 @@ def replay(data, start, end, strategy, slots, fee=.001, slip=.001):
                         target.discard(s)
                 elif f[strategy] is True:
                     target.add(s)
+        scale = risk_scale(data, target, prev, slots) if risk_control else 1.
+        if risk_control:
+            # Trim existing exposure at the next open; never increase existing sleeves.
+            for s in sorted(held & target):
+                if rows[s] is None:
+                    continue
+                units = ledger.positions[s][0]
+                cap = 10000./slots*scale/rows[s][1]
+                if units > cap + 1e-10:
+                    ledger.execute(s, prev, rows[s], -min(units, units-cap))
+                    if s not in ledger.positions:
+                        ages.pop(s, None)
         for s in sorted(held-target):
             if rows[s] is None:
                 rejected += 1
@@ -53,7 +91,7 @@ def replay(data, start, end, strategy, slots, fee=.001, slip=.001):
                 rejected += 1
                 continue
             # Fixed initial capital sleeve, no compounding or leverage.
-            budget = min(ledger.cash*.999999,10000./slots)
+            budget = min(ledger.cash*.999999,10000./slots*scale)
             if budget <= 1e-8 or len(ledger.positions)>=slots:
                 continue
             qty = budget/(rows[s][1]*(1+slip)*(1+fee))
@@ -113,7 +151,7 @@ def run(folder,phase):
             except ValueError as exc:
                 row.update(status='invalid',error=str(exc))
             results.append(row)
-    return dict(phase=phase,results=results,limitations=['Retrospective cohort; no verified listing dates','Initial fixed sleeves; correlation and EMA/ADX benchmarks pending','PF realized exits only; open inventory marked at close','Selection not used to tune this grid'])
+    return dict(phase=phase,results=results,limitations=['Retrospective cohort; no verified listing dates','Initial fixed sleeves; one exploratory covariance-scaled regime variant; EMA/ADX benchmarks pending','PF realized exits only; open inventory marked at close','Original grid frozen; risk variant added after selection was observed, so selection is exploratory for it'])
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
