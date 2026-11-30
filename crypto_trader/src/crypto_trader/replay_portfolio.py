@@ -101,12 +101,25 @@ def replay(data, start, end, strategy, slots, fee=.001, slip=.001):
         equity.append(value)
         peak=max(peak,value)
         dd=max(dd,1-value/peak)
+    # Aggregate realized PnL by flat-to-flat inventory episode, not partial fills.
+    inventory, episode_pnl, completed = {}, {}, []
+    for t in ledger.trades:
+        s = t['symbol']
+        inventory[s] = inventory.get(s, 0.) + t['quantity']
+        if t['realized_pnl'] is not None:
+            episode_pnl[s] = episode_pnl.get(s, 0.) + t['realized_pnl']
+        if inventory[s] == 0.:
+            completed.append(episode_pnl.pop(s, 0.))
     pnls=[t['realized_pnl'] for t in ledger.trades if t['realized_pnl'] is not None]
+    episode_loss = -sum(p for p in completed if p < 0)
+    episode_gains = sum(p for p in completed if p > 0)
     loss=-sum(p for p in pnls if p<0)
     gains=sum(p for p in pnls if p>0)
     windows=[equity[i]/equity[i-90]-1 for i in range(90,len(equity),90)]
     return dict(net_return=equity[-1]/equity[0]-1,max_drawdown=dd,
                 profit_factor=gains/loss if loss else None,closed_trades=len(pnls),
+                natural_closed_trades=len(completed),
+                natural_profit_factor=episode_gains/episode_loss if episode_loss else None,
                 fills=len(ledger.trades),costs=ledger.costs,rejected=rejected,
                 median_90d=median(windows) if windows else None,windows_90d=windows,
                 open_positions=len(ledger.positions))
