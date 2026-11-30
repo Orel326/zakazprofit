@@ -83,6 +83,17 @@ def run(folder,phase):
     start=START+200*DAY if phase=='development' else DEV_END
     if any(t>=end for rows in data.values() for t in rows):
         raise ValueError('future data present')
+    # Independent calendar-quarter folds, each starting in cash.
+    folds = []
+    if phase == 'selection':
+        for year in (2023, 2024, 2025):
+            for month in (2, 5, 8, 11):
+                a = int(datetime(year, month, 1, tzinfo=timezone.utc).timestamp()*1000)
+                m = month + 3
+                z = int(datetime(year + (m > 12), (m-1)%12+1, 1, tzinfo=timezone.utc).timestamp()*1000)
+                if DEV_END <= a and z <= SELECTION_END:
+                    folds.append((a,z))
+        assert len(folds) == 8
     results=[]
     for strategy,slots in TRIALS:
         for multiplier in (1,2):
@@ -90,6 +101,15 @@ def run(folder,phase):
             try:
                 row.update(replay(data,start,end,strategy,slots,.001*multiplier,.001*multiplier))
                 row['status']='complete'
+                row['independent_folds'] = []
+                for a,z in folds:
+                    fold = dict(start=a,end_exclusive=z)
+                    try:
+                        fold.update(replay(data,a,z,strategy,slots,.001*multiplier,.001*multiplier))
+                        fold['status']='complete'
+                    except ValueError as exc:
+                        fold.update(status='invalid',error=str(exc))
+                    row['independent_folds'].append(fold)
             except ValueError as exc:
                 row.update(status='invalid',error=str(exc))
             results.append(row)
