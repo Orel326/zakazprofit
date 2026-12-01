@@ -32,3 +32,23 @@ class ReplayHistoryTests(unittest.TestCase):
                 parse_archive(archive(*rows), "2025-01")
         with self.assertRaises(ValueError):
             parse_archive(archive(row), "2024-12")
+
+    def test_archive_universe_cutoff_and_pagination(self):
+        from crypto_trader.replay_history import archive_universe
+        from urllib.parse import urlparse, parse_qs
+        prefix = "data/spot/monthly/klines/"
+        def fetch(url):
+            q = parse_qs(urlparse(url).query)
+            p = q["prefix"][0]
+            if p == prefix:
+                if "continuation-token" not in q:
+                    body = f"<CommonPrefixes><Prefix>{prefix}OLDUSDT/</Prefix></CommonPrefixes><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken>"
+                else:
+                    body = f"<CommonPrefixes><Prefix>{prefix}NEWUSDT/</Prefix></CommonPrefixes><IsTruncated>false</IsTruncated>"
+            else:
+                symbol = p.split("/")[-3]
+                months = ["2022-01","2026-01"] if symbol == "OLDUSDT" else ["2026-01"]
+                body = "".join(f"<Contents><Key>{p}{symbol}-1d-{m}.zip</Key></Contents>" for m in months)
+            return ("<ListBucketResult>"+body+"</ListBucketResult>").encode()
+        result = archive_universe(DEV_END, fetch)
+        self.assertEqual(result["symbols"], {"OLDUSDT":["2022-01"]})
