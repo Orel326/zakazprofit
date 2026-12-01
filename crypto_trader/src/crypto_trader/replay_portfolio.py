@@ -101,15 +101,21 @@ def replay(data, start, end, strategy, slots, fee=.001, slip=.001):
         equity.append(value)
         peak=max(peak,value)
         dd=max(dd,1-value/peak)
-    # Aggregate realized PnL by flat-to-flat inventory episode, not partial fills.
+    # Replay inventory with the same arithmetic and reset semantics as Ledger.
+    # This avoids carrying floating-point dust across completed episodes.
     inventory, episode_pnl, completed = {}, {}, []
     for t in ledger.trades:
         s = t['symbol']
-        inventory[s] = inventory.get(s, 0.) + t['quantity']
+        remaining = inventory.get(s, 0.) + t['quantity']
         if t['realized_pnl'] is not None:
             episode_pnl[s] = episode_pnl.get(s, 0.) + t['realized_pnl']
-        if inventory[s] == 0.:
+        if remaining == 0.:
+            inventory.pop(s, None)
             completed.append(episode_pnl.pop(s, 0.))
+        else:
+            inventory[s] = remaining
+    if inventory != {s: p[0] for s, p in ledger.positions.items()}:
+        raise ValueError('episode inventory differs from execution ledger')
     pnls=[t['realized_pnl'] for t in ledger.trades if t['realized_pnl'] is not None]
     episode_loss = -sum(p for p in completed if p < 0)
     episode_gains = sum(p for p in completed if p > 0)
