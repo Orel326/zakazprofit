@@ -10,9 +10,58 @@ from .replay_signals import signals, relative_targets
 
 TRIALS = [('cash', 0), ('hold', 10)] + [(s,k) for s in ('regime','shock','volume_breakout') for k in (2,5,10)] + [('relative_strength',k) for k in (3,5)]
 TRIALS += [('regime_risk', 5)]  # One additional exploratory hypothesis; not independent validation.
+TRIALS += [('ema_adx', k) for k in (2,5,10)]  # Fixed comparison only; not a new selection candidate.
 START = 1635724800000
 DEV_END = 1698796800000
 SELECTION_END = 1761955200000
+
+def ema_adx_benchmark(rows, day):
+    """Fixed EMA20/50 and Wilder ADX14 >= 25; 200 contiguous daily bars.
+    Seed EMA with SMA and Wilder sums with first 14 observations.
+    No parameter search; missing history means unavailable.
+    """
+    from .replay_signals import window
+    bars = window(rows, day, 200)
+    if bars is None:
+        return None
+    closes = [r[4] for r in bars]
+    def ema(n):
+        value = sum(closes[:n])/n
+        for price in closes[n:]:
+            value += 2/(n+1)*(price-value)
+        return value
+    tr, plus, minus = [], [], []
+    for a,b in zip(bars,bars[1:]):
+        up, down = b[2]-a[2], a[3]-b[3]
+        tr.append(max(b[2]-b[3],abs(b[2]-a[4]),abs(b[3]-a[4])))
+        plus.append(up if up > max(0,down) else 0.)
+        minus.append(down if down > max(0,up) else 0.)
+    t,p,m = (sum(x[:14]) for x in (tr,plus,minus))
+    dx = []
+    for i in range(13,len(tr)):
+        if i > 13:
+            t,p,m = (v-v/14+x[i] for v,x in zip((t,p,m),(tr,plus,minus)))
+        dx.append(100*abs(p-m)/(p+m) if t > 0 and p+m > 0 else 0.)
+    adx = sum(dx[:14])/14
+    for value in dx[14:]:
+        adx += (value-adx)/14
+    return ema(20) > ema(50) and p > m and adx >= 25
+
+
+def check_ema_adx_benchmark():
+    for slope, expected in ((1,True),(-1,False),(0,False)):
+        rows = {i*DAY:(i*DAY,300+slope*i,301+slope*i,
+                       299+slope*i,300+slope*i,100) for i in range(200)}
+        day = 199*DAY
+        if ema_adx_benchmark(rows,day) != expected:
+            raise AssertionError('EMA/ADX trend fixture')
+        rows[day+DAY] = (day+DAY,1,10000,1,10000,100)
+        if ema_adx_benchmark(rows,day) != expected:
+            raise AssertionError('EMA/ADX future leakage')
+        del rows[day-DAY]
+        if ema_adx_benchmark(rows,day) is not None:
+            raise AssertionError('EMA/ADX gap fixture')
+
 
 def risk_scale(data, target, prev, slots):
     """60 synchronized daily returns; covariance via equal-sleeve return series.
@@ -50,6 +99,8 @@ def replay(data, start, end, strategy, slots, fee=.001, slip=.001):
         prev = day-DAY
         rows = {s:data[s].get(day) for s in names}
         flags = {s:signals(data[s],data['BTCUSDT'],prev) for s in names} if strategy not in ('cash','hold') else {}
+        if strategy == 'ema_adx':
+            flags = {s:{'ema_adx':ema_adx_benchmark(data[s],prev)} for s in names[:slots]}
         held = set(ledger.positions)
         target = set(held)
         if strategy == 'hold':
@@ -63,7 +114,7 @@ def replay(data, start, end, strategy, slots, fee=.001, slip=.001):
             for s in cohort:
                 f = flags[s]
                 if s in held:
-                    exit_now = (strategy=='regime' and f['regime'] is False) or (strategy=='shock' and day-ages[s]>=5*DAY) or (strategy=='volume_breakout' and f['exit_breakout'] is True)
+                    exit_now = (strategy in ('regime','ema_adx') and f[strategy] is False) or (strategy=='shock' and day-ages[s]>=5*DAY) or (strategy=='volume_breakout' and f['exit_breakout'] is True)
                     if exit_now:
                         target.discard(s)
                 elif f[strategy] is True:
@@ -131,6 +182,7 @@ def replay(data, start, end, strategy, slots, fee=.001, slip=.001):
                 open_positions=len(ledger.positions))
 
 def run(folder,phase):
+    check_ema_adx_benchmark()
     manifest=json.loads((folder/'manifest.json').read_text())
     if manifest['phase']!=phase or manifest['end_exclusive'] not in ('2023-11-01','2025-11-01'):
         raise ValueError('unexpected phase')
@@ -170,7 +222,7 @@ def run(folder,phase):
             except ValueError as exc:
                 row.update(status='invalid',error=str(exc))
             results.append(row)
-    return dict(phase=phase,results=results,limitations=['Retrospective cohort; no verified listing dates','Initial fixed sleeves; one exploratory covariance-scaled regime variant; EMA/ADX benchmarks pending','PF realized exits only; open inventory marked at close','Original grid frozen; risk variant added after selection was observed, so selection is exploratory for it'])
+    return dict(phase=phase,results=results,limitations=['Retrospective cohort; no verified listing dates','Initial fixed sleeves; one exploratory covariance-scaled regime variant; fixed EMA20/50 + ADX14 >=25 benchmarks added after selection was observed; descriptive only','PF realized exits only; open inventory marked at close','Original grid frozen; risk variant added after selection was observed, so selection is exploratory for it'])
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
