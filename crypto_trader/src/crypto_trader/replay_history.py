@@ -52,6 +52,57 @@ def parse_archive(raw, month):
             raise ValueError("duplicate or unordered candles")
         return rows
 
+def archive_universe(end, fetch=None):
+    """Enumerate public monthly archive keys, including inactive pairs.
+    Only pre-cutoff months are retained; archive presence is not listing proof.
+    No current exchangeInfo or future returns are used.
+    """
+    import urllib.parse
+    import xml.etree.ElementTree as ET
+    import re
+    prefix = "data/spot/monthly/klines/"
+    endpoint = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
+    def read(url):
+        with urllib.request.urlopen(url, timeout=60) as response:
+            return response.read()
+    fetch = fetch or read
+    def listing(p, delimiter=None):
+        token = None
+        seen = set()
+        while True:
+            args = {"list-type":"2", "prefix":p}
+            if delimiter:
+                args["delimiter"] = delimiter
+            if token:
+                args["continuation-token"] = token
+            root = ET.fromstring(fetch(endpoint+"?"+urllib.parse.urlencode(args)))
+            if root.tag.split("}")[-1] != "ListBucketResult":
+                raise ValueError("unexpected archive listing")
+            for node in root.findall("{*}CommonPrefixes/{*}Prefix"):
+                yield node.text
+            for node in root.findall("{*}Contents/{*}Key"):
+                yield node.text
+            if root.findtext("{*}IsTruncated") != "true":
+                break
+            token = root.findtext("{*}NextContinuationToken")
+            if not token or token in seen:
+                raise ValueError("invalid archive pagination")
+            seen.add(token)
+    result = {}
+    allowed = set(months(START,end))
+    for p in sorted(set(listing(prefix, "/"))):
+        symbol = p.removeprefix(prefix).rstrip("/")
+        if not re.fullmatch(r"[A-Z0-9]+USDT",symbol):
+            continue
+        pattern = re.compile(re.escape(p+f"1d/{symbol}-1d-")+r"(\d{4}-\d{2})\.zip$")
+        available = sorted({m.group(1) for key in listing(p+"1d/")
+                            if (m := pattern.fullmatch(key)) and m.group(1) in allowed})
+        if available:
+            result[symbol] = available
+    return {"source":endpoint,"start":str(START),"end_exclusive":str(end),
+            "limitation":"Archive availability only; removed archives, listing dates and delisting execution unverified. Not yet a trading universe.",
+            "symbols":result}
+
 def load(output, symbols=SYMBOLS, phase="development"):
     end = {"development": DEV_END, "selection": SELECTION_END}[phase]
     output = Path(output)
@@ -96,6 +147,11 @@ def load(output, symbols=SYMBOLS, phase="development"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output",required=True)
+    parser.add_argument("--audit-universe",action="store_true")
     parser.add_argument("--phase",choices=("development","selection"),default="development")
     args = parser.parse_args()
-    load(args.output,phase=args.phase)
+    if args.audit_universe:
+        end = {"development": DEV_END, "selection": SELECTION_END}[args.phase]
+        Path(args.output).write_text(json.dumps(archive_universe(end),indent=2))
+    else:
+        load(args.output,phase=args.phase)
