@@ -54,3 +54,9 @@ jobs:
           name: crypto-replay-portfolio-results
           path: replay-*-results.json
           if-no-files-found: error
+      - run: python -m crypto_trader.replay_history --audit-universe --phase development --output replay-universe-development.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crypto-replay-universe-audit
+          path: replay-universe-development.json
+          if-no-files-found: error
